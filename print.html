@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <!-- 版の番号（公開のたびに python tools/bump_version.py で上げる。index.html と同じ番号。下の .js の ?v= も同じ番号にそろう） -->
-<meta name="app-version" content="2026-10-18.1">
+<meta name="app-version" content="2026-10-21.1">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>出荷指示書の印刷</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js"></script>
@@ -119,6 +119,9 @@
   .pick .pkg-sum .other{font-size:11pt;margin-top:1mm;}
   .pick .warn-list{margin-top:5mm;font-size:10.5pt;border:0.4mm solid #000;padding:2mm 3mm;break-inside:avoid;}
   .pick .warn-list div{margin-top:0.8mm;font-family:Consolas,"Yu Gothic",monospace;}
+  /* 集計対象の注文番号（出荷指示書の枚数・番号と突き合わせる。小さく） */
+  .pick .orders{margin-top:5mm;font-size:8pt;color:#333;break-inside:avoid;}
+  .pick .orders ol{margin:1mm 0 0;padding-left:7mm;columns:3;column-gap:4mm;font-family:Consolas,monospace;}
   .toolbar label{font-size:14px;display:flex;align-items:center;gap:4px;}
   tr.printed td{color:#8a9a95;}
   .loaded{font-size:13px;color:#5a6b66;margin:-4px 0 10px;}
@@ -134,7 +137,7 @@
   <div class="sub">本日出荷リストの「未処理」で、まだ印刷していない注文を表示しています（注文日時の古い順）。
     A4 1枚に6件（2列×3段、切り取り線つき。商品が多い注文は縦2枠または1ページ）。警告がある注文（赤字）は梱包できないため印刷できません。
     ただし警告が「伝票番号登録済み・要確認」だけの注文は、毛呂山分が未発送であることを確かめてからチェックすれば印刷できます（「すべて選択」には含めません）。
-    「ピッキングリスト印刷」は、未処理の注文すべての自社出荷(毛呂山)の商品を、棚番号順の総量リストにして印刷します（A4縦）。</div>
+    「ピッキングリスト印刷」は、直前に「選択した注文を印刷」で印刷した出荷指示書の注文だけ（同じ注文・同じ商品）を、棚番号順の総量リストにして印刷します（A4縦）。</div>
   <div id="keyArea"></div>
   <div class="toolbar">
     <button class="btn-sub" id="reloadBtn">一覧を更新</button>
@@ -157,11 +160,13 @@
 <div id="printArea"></div>
 <div id="pickArea"></div>
 
-<script src="config.js?v=2026-10-18.1"></script>
-<script src="common.js?v=2026-10-18.1"></script>
-<script src="picklist.js?v=2026-10-18.1"></script>
+<script src="config.js?v=2026-10-21.1"></script>
+<script src="common.js?v=2026-10-21.1"></script>
+<script src="picklist.js?v=2026-10-21.1"></script>
 <script>
 const { apiGet, apiPost, estimatePackage, mailThicknessClass, escapeHtml, isConfirmableWarning, isBlockingWarning } = window.Common;
+// 出荷指示書に載せる商品の行（出荷指示書・梱包資材・ピッキングリストで同じものを使う）
+const { slipLines } = window.PickList;
 
 /* ---------- 版の番号: 読み込んだ config.js / common.js がこのページと同じ版か ----------
    ブラウザに古い common.js が残っていると、梱包資材(目安)が古い判定のまま出る（例: メール便で送れる注文が60サイズになる）。
@@ -240,7 +245,7 @@ function render(keepIds) {
   const tbody = document.getElementById("rows");
   tbody.innerHTML = "";
   shown.forEach((o, i) => {
-    const pkg = estimatePackage(o.items);
+    const pkg = estimatePackage(slipLines(o));
     const tr = document.createElement("tr");
     tr.className = o.warning ? "warn" : (o.printedAt ? "printed" : "");
     // 未印刷で警告の無い注文は最初から選択済み（印刷済みは再印刷になるので選択しない）
@@ -257,7 +262,7 @@ function render(keepIds) {
       <td>${escapeHtml(o.orderId)}</td>
       <td>${escapeHtml(o.channel)}</td>
       <td>${escapeHtml(o.customer)}</td>
-      <td class="items">${o.items.map(it => `${escapeHtml(it.name)} ×${it.qty}`).join("<br>")}</td>
+      <td class="items">${slipLines(o).map(it => `${escapeHtml(it.name)} ×${it.qty}`).join("<br>")}</td>
       <td>${escapeHtml(pkg.name)}</td>
       <td>${escapeHtml(o.printedAt ? o.printedAt.slice(0, 16) : "未印刷")}</td>
       <td>${escapeHtml(o.warning)}</td>`;
@@ -311,7 +316,7 @@ function deviceName() {
 }
 
 function slipHtml(o, printedAt, no, total) {
-  const pkg = estimatePackage(o.items);
+  const pkg = estimatePackage(slipLines(o));
   return `
     <div class="slip">
       <div class="top">
@@ -324,7 +329,7 @@ function slipHtml(o, printedAt, no, total) {
       <table>
         <thead><tr class="cont"><th colspan="2">注文番号 ${escapeHtml(o.orderId)}（${escapeHtml(o.customer)}）</th></tr>
           <tr><th>商品名</th><th style="text-align:center;">数量</th></tr></thead>
-        <tbody>${o.items.map(it => `<tr><td>${escapeHtml(it.name)}</td><td class="qty">${it.qty}</td></tr>`).join("")}</tbody>
+        <tbody>${slipLines(o).map(it => `<tr><td>${escapeHtml(it.name)}</td><td class="qty">${it.qty}</td></tr>`).join("")}</tbody>
       </table>
       <div class="pkg">梱包資材(目安): <b>${escapeHtml(pkg.name)}</b> <span class="note">${escapeHtml(pkg.note || "")}</span></div>
       <div class="foot"><span>出荷指示書（照合ツールのSTEP1で読み取る）</span><span>注文日時 ${escapeHtml(o.orderedAt || "-")}</span></div>
@@ -444,6 +449,8 @@ document.getElementById("printBtn").addEventListener("click", async () => {
 
   // 印刷ダイアログでキャンセルされた場合を記録しないよう、印刷できたかを確認してから印刷日時を記録する
   if (!confirm(`${list.length}件の出荷指示書を印刷できましたか？\nOK を押すと印刷日時を記録します（キャンセルで記録しない）。`)) return;
+  // ピッキングリストは、この回に印刷した注文（印刷に使った注文データそのもの）で作る
+  setLastRound({ printedAt, orders: list });
   msg.textContent = "印刷日時を記録しています…";
   let r;
   try {
@@ -461,12 +468,32 @@ document.getElementById("printBtn").addEventListener("click", async () => {
   msg.textContent = done;
 });
 
-/** 未処理の注文の梱包資材(目安)の件数。メール便は厚み別（1cm/2cm/3cm。寸法が無ければ「厚み不明」） */
+/* ---- 直前に印刷した回（ピッキングリストの集計対象） ----
+   「印刷できましたか？」でOKを押した回の注文を、印刷に使ったデータのまま残す（ピッキングリストのために取り直さない）。
+   ページを読み込み直しても使えるよう、このタブの sessionStorage にも残す（お届け先は残さない） */
+const ROUND_STORAGE = "printPageLastRound";
+let lastRound = null;   // { printedAt: 出荷指示書に印字した印刷日時, orders: [...] }
+function setLastRound(round) {
+  lastRound = { printedAt: round.printedAt, orders: round.orders.map(o => ({ ...o, customer: "" })) };
+  try { sessionStorage.setItem(ROUND_STORAGE, JSON.stringify(lastRound)); } catch (e) {}
+  renderPickBtn();
+}
+function renderPickBtn() {
+  document.getElementById("pickBtn").textContent = lastRound
+    ? `ピッキングリスト印刷（${lastRound.printedAt} 印刷の${lastRound.orders.length}件）` : "ピッキングリスト印刷";
+}
+try {
+  const r = JSON.parse(sessionStorage.getItem(ROUND_STORAGE) || "null");
+  if (r && Array.isArray(r.orders)) lastRound = r;
+} catch (e) {}
+renderPickBtn();
+
+/** 印刷した回の注文の梱包資材(目安)の件数。メール便は厚み別（1cm/2cm/3cm。寸法が無ければ「厚み不明」） */
 function packageSummary(orders) {
   const mail = { "1cm": 0, "2cm": 0, "3cm": 0, "厚み不明": 0 }, other = new Map();
   let mailTotal = 0;
-  orders.filter(o => o.status === "未処理" && (o.items || []).length).forEach(o => {
-    const pkg = estimatePackage(o.items);
+  orders.filter(o => slipLines(o).length).forEach(o => {
+    const pkg = estimatePackage(slipLines(o));
     if (pkg.name === window.APP_CONFIG.MAIL_NAME) { mail[mailThicknessClass(pkg)]++; mailTotal++; }
     else other.set(pkg.name, (other.get(pkg.name) || 0) + 1);
   });
@@ -482,10 +509,12 @@ function pkgSumHtml(s) {
   </div>`;
 }
 
-/* ---- ピッキングリスト（未処理の注文すべて。選択・印刷済みかに関係なく、自社出荷の商品の総量） ---- */
-function pickHtml(p, printedAt, pkgSum) {
+/* ---- ピッキングリスト（直前に印刷した出荷指示書の注文だけ。出荷指示書に載せた商品の総量） ---- */
+function pickHtml(p, printedAt, round, pkgSum) {
   const tags = r => (r.warnOrders.length ? `<span class="tag warn">要確認</span>` : "")
     + (r.unregistered ? `<span class="tag">商品マスタ未登録</span>` : "")
+    + (r.notSelf ? `<span class="tag">マスタでは自社出荷外</span>` : "")
+    + (r.isSet ? `<span class="tag">マスタではセット</span>` : "")
     + (r.shelves.length > 1 ? `<span class="tag">棚番号が複数</span>` : "");
   let sepDone = false;
   const rows = p.rows.map(r => {
@@ -502,14 +531,14 @@ function pickHtml(p, printedAt, pkgSum) {
     </tr>`;
   }).join("");
   const notices = [];
-  if (!p.selfShipFilter) notices.push("※ 商品マスタに「自社出荷(毛呂山)」列が無いため、出荷元で絞り込んでいません。");
-  if (p.excludedQty) notices.push(`※ 自社出荷(毛呂山)のチェックが無い商品 ${p.excludedQty}点は数えていません。`);
+  if (p.rows.some(r => r.notSelf || r.isSet)) notices.push("※「マスタでは自社出荷外」「マスタではセット」の商品は、出荷指示書のとおり数えています。"
+    + "本日出荷リストの同期の後に商品マスタが変わった可能性があるため、取り出す前に担当者に確認してください。");
   const warns = p.warnOrders.length ? `<div class="warn-list"><b>要確認の注文（${p.warnOrders.length}件）</b>
       — 取り出す前に担当者に確認してください${p.warnOrders.map(w =>
         `<div>${escapeHtml(w.orderId)}　${escapeHtml(w.warning)}</div>`).join("")}</div>` : "";
   return `<div class="pick">
     <div class="head"><h2>ピッキングリスト</h2>
-      <div class="meta">印刷 ${escapeHtml(printedAt)}<br>未処理の注文 ${p.orderCount}件・自社出荷(毛呂山)の商品</div></div>
+      <div class="meta">印刷 ${escapeHtml(printedAt)}<br>出荷指示書 ${escapeHtml(round.printedAt)} 印刷の ${p.orderCount}件分</div></div>
     ${notices.map(n => `<p class="notice">${escapeHtml(n)}</p>`).join("")}
     ${pkgSumHtml(pkgSum)}
     <table>
@@ -518,28 +547,34 @@ function pickHtml(p, printedAt, pkgSum) {
     </table>
     <div class="total">${p.rows.length}品目　総点数 <b>${p.totalQty}</b> 点</div>
     ${warns}
+    <div class="orders">集計対象の注文 ${p.orderCount}件（出荷指示書 ${escapeHtml(round.printedAt)} 印刷の 1/${p.orderCount}〜${p.orderCount}/${p.orderCount} と同じ順）
+      <ol>${p.orderIds.map(id => `<li>${escapeHtml(id)}${p.emptyOrders.includes(id) ? "（商品なし）" : ""}</li>`).join("")}</ol></div>
   </div>`;
 }
 
 document.getElementById("pickBtn").addEventListener("click", async () => {
   if (FILE_VERSION_MISMATCH.length) { alert("版がそろっていないため印刷できません。Ctrl+Shift+R で読み込み直してください"); return; }
   const msg = document.getElementById("msg");
+  // 集計対象は、直前に印刷した出荷指示書の注文だけ（本日出荷リストは取り直さない。取り直すと、その間に増えた注文が入るため）
+  const round = lastRound;
+  if (!round || !round.orders.length) {
+    alert("先に「選択した注文を印刷」で出荷指示書を印刷してください。\nピッキングリストは、その回に印刷した出荷指示書の注文だけで作ります。");
+    return;
+  }
   msg.textContent = "ピッキングリストを作っています…";
-  let list, master;
+  let master;
   try {
-    // 印刷の直前の最新の状態で作る（本日出荷リストと商品マスタの棚番号）
-    [list, master] = await Promise.all([apiGet("list"), apiGet("master")]);
+    master = await apiGet("master");   // 棚番号・JANでのまとめ方に使う（数える商品・数量は出荷指示書のまま）
   } catch (e) {
     msg.textContent = e.message;
     return;
   }
-  const p = window.PickList.build(list.orders || [], master);
-  if (!p.rows.length) { msg.textContent = "ピッキングする商品がありません（未処理の注文がありません）。"; return; }
+  const p = window.PickList.build(round.orders, master);
   msg.textContent = (master.notes || []).join(" / ");
   const d = new Date();
   const p2 = n => String(n).padStart(2, "0");
   const printedAt = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
-  document.getElementById("pickArea").innerHTML = pickHtml(p, printedAt, packageSummary(list.orders || []));
+  document.getElementById("pickArea").innerHTML = pickHtml(p, printedAt, round, packageSummary(round.orders));
   document.body.classList.add("print-pick");
   window.print();
 });
