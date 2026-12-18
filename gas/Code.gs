@@ -169,8 +169,11 @@ function doPost(e) {
  *   H: 注文日時
  *   「発送方法」(任意): 見出し名で探す。クリックポスト / ゆうパケット 以外・列が無いときは ""（照合ツールが既定値を使う）
  * 印刷日時は「印刷記録」シートから注文IDで引く
+ * 「記録」シートに注文IDがある注文（梱包完了を記録済み）は、E列の値にかかわらず status を「完了」にして返す
+ *   （PC側の同期(30分ごと)を待たずに、照合ツールの一覧・出荷指示書の印刷対象に反映するため。本日出荷リストのシートは書き換えない）
+ * log: readWorkLog_ の結果（呼び出し側で読んでいれば渡す。省略時はここで読む）
  */
-function getTodayList_() {
+function getTodayList_(log) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName(ORDER_LIST_SHEET_NAME);
 
@@ -180,6 +183,7 @@ function getTodayList_() {
 
   var data = sheet.getDataRange().getValues();
   var printed = readPrintLog_();
+  var recorded = (log || readWorkLogIfExists_()).orders;
   var orders = [];
   var shipCol = (data[0] || []).map(normHeader_).indexOf(SHIPPING_HEADER);
 
@@ -200,7 +204,7 @@ function getTodayList_() {
       channel: row[1] || "",
       customer: row[2] || "",
       items: items,
-      status: row[4] || "未処理",
+      status: recorded[String(orderId)] ? "完了" : (row[4] || "未処理"),
       fetchedAt: cellText_(row[5]),
       warning: row[6] ? String(row[6]) : "",
       printedAt: printed[String(orderId)] || "",   // 「印刷記録」の最新の印刷日時（無ければ未印刷）
@@ -219,13 +223,13 @@ function getTodayList_() {
  */
 function getOrderStatus_(orderId) {
   if (!orderId) return { found: false };
-  var list = getTodayList_().orders;
+  var log = readWorkLog_(getOrCreateWorkLogSheet_());
+  var list = getTodayList_(log).orders;
   var order = null;
   for (var i = 0; i < list.length; i++) {
     if (list[i].orderId === orderId) { order = list[i]; break; }
   }
   if (!order) return { found: false };
-  var log = readWorkLog_(getOrCreateWorkLogSheet_());
   return { found: true, order: order, recorded: !!log.orders[orderId] };
 }
 
@@ -395,6 +399,13 @@ function readWorkLog_(sheet) {
     if (tn) trackings[tn] = id;
   }
   return { orders: orders, trackings: trackings };
+}
+
+
+/** 「記録」シートを読むだけ（シートが無ければ作らずに空として扱う。一覧の取得でシートを書き換えないため） */
+function readWorkLogIfExists_() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(WORK_LOG_SHEET_NAME);
+  return sheet ? readWorkLog_(sheet) : { orders: {}, trackings: {} };
 }
 
 
