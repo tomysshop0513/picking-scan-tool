@@ -32,10 +32,14 @@ var MASTER_COL_SET = 8;   // H列
 var SELF_SHIP_HEADER = "自社出荷(毛呂山)";
 var SHELF_HEADER = "棚番号";
 var TZ = "Asia/Tokyo";
-// 「記録」シートの列。既存の7列の並びは変えず、末尾(H列)に「追跡番号」を追加する
-var WORK_LOG_HEADER = ["日時", "注文ID", "チャネル", "お届け先", "商品内訳", "推奨資材", "担当者", "追跡番号"];
+// 「記録」シートの列。既存の列の並びは変えず、末尾に追加する（H列=追跡番号、I列=発送方法）
+var WORK_LOG_HEADER = ["日時", "注文ID", "チャネル", "お届け先", "商品内訳", "推奨資材", "担当者", "追跡番号", "発送方法"];
 var COL_ORDER_ID = 2;   // B列
 var COL_TRACKING = 8;   // H列
+var COL_SHIPPING = 9;   // I列
+// 発送方法として受け付ける値（照合ツールの config.js SHIPPING_METHODS と同じ）。本日出荷リストの「発送方法」列は見出し名で探す（任意の列）
+var SHIPPING_METHODS = ["クリックポスト", "ゆうパケット"];
+var SHIPPING_HEADER = "発送方法";
 
 
 function getToken_() {
@@ -98,7 +102,7 @@ function doGet(e) {
  * POST:
  *   action=printed → 出荷指示書の印刷記録  本文: { token, action: "printed", orderIds: [...], device: "端末名(任意)" }
  *   それ以外      → 梱包完了時の作業記録を追加
- *   本文(JSON): { token, orderId, channel, customer, itemsSummary, package, worker, trackingNo }
+ *   本文(JSON): { token, orderId, channel, customer, itemsSummary, package, worker, trackingNo, shippingMethod }
  *   - 同じ注文IDがすでに記録済み → { result: "error", error: "already_recorded" }
  *   - 追跡番号が別の注文で記録済み → { result: "error", error: "duplicate_tracking", orderId }
  *   2台で同時に完了した場合に備えて、確認と書き込みはロックの中で行う
@@ -118,6 +122,7 @@ function doPost(e) {
   }
   var orderId = String(data.orderId || "").trim();
   var trackingNo = String(data.trackingNo || "").trim();
+  var shippingMethod = normShipping_(data.shippingMethod);
   if (!orderId) {
     return jsonOutput({ result: "error", error: "no_order_id" });
   }
@@ -143,7 +148,8 @@ function doPost(e) {
       data.itemsSummary || "",
       data.package || "",
       data.worker || "",
-      trackingNo
+      trackingNo,
+      shippingMethod
     ]);
     return jsonOutput({ result: "ok" });
   } finally {
@@ -161,6 +167,7 @@ function doPost(e) {
  *      jan はカンマ区切りで複数のことがある（どれをスキャンしてもよい）。w/d/h(cm)は寸法が登録済みの商品のみ
  *   E: ステータス(未処理 / 完了 / 対象外) / F: 取得日時 / G: 警告(JAN未登録など。空でなければ梱包させない)
  *   H: 注文日時
+ *   「発送方法」(任意): 見出し名で探す。クリックポスト / ゆうパケット 以外・列が無いときは ""（照合ツールが既定値を使う）
  * 印刷日時は「印刷記録」シートから注文IDで引く
  */
 function getTodayList_() {
@@ -174,6 +181,7 @@ function getTodayList_() {
   var data = sheet.getDataRange().getValues();
   var printed = readPrintLog_();
   var orders = [];
+  var shipCol = (data[0] || []).map(normHeader_).indexOf(SHIPPING_HEADER);
 
   for (var i = 1; i < data.length; i++) {
     var row = data[i];
@@ -196,7 +204,8 @@ function getTodayList_() {
       fetchedAt: cellText_(row[5]),
       warning: row[6] ? String(row[6]) : "",
       printedAt: printed[String(orderId)] || "",   // 「印刷記録」の最新の印刷日時（無ければ未印刷）
-      orderedAt: cellText_(row[LIST_COL_ORDERED - 1])
+      orderedAt: cellText_(row[LIST_COL_ORDERED - 1]),
+      shippingMethod: shipCol >= 0 ? normShipping_(row[shipCol]) : ""
     });
   }
 
@@ -356,6 +365,13 @@ function cellText_(v) {
 }
 
 
+/** 発送方法の値をそろえる（受け付ける値以外は ""） */
+function normShipping_(v) {
+  var s = cellText_(v).normalize("NFKC").replace(/\s+/g, "");
+  return SHIPPING_METHODS.indexOf(s) >= 0 ? s : "";
+}
+
+
 /** 追跡番号が「記録」シートにあるか { used: true/false, orderId } */
 function findTracking_(trackingNo) {
   if (!trackingNo) return { used: false };
@@ -388,8 +404,11 @@ function getOrCreateWorkLogSheet_() {
   if (!sheet) {
     sheet = ss.insertSheet(WORK_LOG_SHEET_NAME);
     sheet.appendRow(WORK_LOG_HEADER);
-  } else if (sheet.getRange(1, COL_TRACKING).getValue() === "") {
-    sheet.getRange(1, COL_TRACKING).setValue(WORK_LOG_HEADER[COL_TRACKING - 1]);   // 既存シートに「追跡番号」見出しを追加
+  } else {
+    // 既存シートに「追跡番号」「発送方法」の見出しが無ければ追加する
+    [COL_TRACKING, COL_SHIPPING].forEach(function (col) {
+      if (sheet.getRange(1, col).getValue() === "") sheet.getRange(1, col).setValue(WORK_LOG_HEADER[col - 1]);
+    });
   }
   return sheet;
 }

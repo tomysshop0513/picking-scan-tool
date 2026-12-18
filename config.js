@@ -1,23 +1,33 @@
 /* 照合ツール・出荷指示書の印刷ページ 共通設定（ここだけ書き換えればよい） */
 // 版の番号（tools/bump_version.py が書き換える。照合ツールは index.html と同じ番号かを起動時に確かめる）
-(window.APP_FILE_VERSIONS = window.APP_FILE_VERSIONS || {})["config.js"] = "2026-10-21.1";
+(window.APP_FILE_VERSIONS = window.APP_FILE_VERSIONS || {})["config.js"] = "2026-12-18.1";
 window.APP_CONFIG = {
   // Apps Script の WebアプリURL（「デプロイを管理」で既存デプロイを更新すればURLは変わらない）
   GAS_URL: "https://script.google.com/macros/s/AKfycbzUdOLvKGwpf8UKGY3e319niJH_xvL-HtLC6Wv4Ow9G2Ir9vAnBBHVgFhiKg5ovnD7O/exec",
 
   // 担当者は、スプレッドシートの「担当者」シート（A2から下）から読み込む（ここには書かない）
 
-  // カメラ: NW-7(クリックポスト)の細いバーを読むため高い解像度を要求する（端末が対応しない場合は自動で下がる）
+  // カメラ: NW-7(発送ラベル)の細いバーを読むため高い解像度を要求する（端末が対応しない場合は自動で下がる）
   //   tryHarder: 読み取り精度は少し上がるが、1920x1080では読めないフレームの処理が約9倍重くなるため既定は無効
   CAMERA: { width: 1920, height: 1080, tryHarder: false },
 
-  // 発送ラベル(クリックポスト)の追跡番号
-  //   読み取った値から前後の英字(NW-7のスタート/ストップ文字 A〜D 等)と空白・ハイフンを除いた後、pattern に一致すること
-  //   ※ 実物のラベルで桁数・バーコードの種類を確認して調整する
+  // 発送ラベル（クリックポスト・ゆうパケット(ゆうプリR印刷)）の追跡番号
+  //   読み取った値から数字以外（NW-7(Codabar)のスタート/ストップ文字 A〜D・空白・ハイフン等）をすべて除いた後、pattern に一致すること
+  //   checkDigit: 日本郵便のチェックデジット（先頭11桁 ÷ 7 の余り = 末尾1桁）が合わないとき
+  //     "warn"  … 警告を表示するだけで記録する（既定。実物のラベルで合うことを確かめるまで）
+  //     "error" … 記録しない（読み直し・入力し直しにする）
+  //     "off"   … 確かめない
   TRACKING: {
     pattern: "^\\d{12}$",
     description: "数字12桁",
+    checkDigit: "warn",
   },
+
+  // 発送方法（STEP3 で選ぶ。作業記録に追跡番号と一緒に保存する）
+  //   本日出荷リストに「発送方法」列があればその値を最初に選んだ状態にする。
+  //   列が無い・値が空のときは DEFAULT_SHIPPING_METHOD を選んだ状態にする（SHIPPING_METHODS のどれかを書く）
+  SHIPPING_METHODS: ["クリックポスト", "ゆうパケット"],
+  DEFAULT_SHIPPING_METHOD: "ゆうパケット",
 
   // 梱包資材の自動判定(目安)
   //   1. 注文の全商品に商品マスタ「メール便上限数」があり、各商品の「数量÷上限」の合計が1以下 → メール便

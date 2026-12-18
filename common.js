@@ -1,6 +1,6 @@
 /* 照合ツール(index.html)・出荷指示書(print.html) 共通処理 */
 // 版の番号（tools/bump_version.py が書き換える。照合ツールは index.html と同じ番号かを起動時に確かめる）
-(window.APP_FILE_VERSIONS = window.APP_FILE_VERSIONS || {})["common.js"] = "2026-10-21.1";
+(window.APP_FILE_VERSIONS = window.APP_FILE_VERSIONS || {})["common.js"] = "2026-12-18.1";
 (function () {
   const C = window.APP_CONFIG;
   const KEY_STORAGE = "pickingToolKey";
@@ -128,12 +128,24 @@
     return String(item.jan || "").split(",").map(s => s.trim()).filter(Boolean);
   }
 
-  /** 追跡番号: 前後の英字(NW-7のスタート/ストップ文字等)・空白・ハイフンを除く */
+  /** 追跡番号: 数字以外（NW-7(Codabar)のスタート/ストップ文字 A〜D・空白・ハイフン等）をすべて除く。
+      手入力の全角数字は半角にそろえる */
   function normalizeTracking(raw) {
-    return String(raw || "").trim().replace(/^[A-Za-z]+|[A-Za-z]+$/g, "").replace(/[\s-]/g, "");
+    return String(raw || "").normalize("NFKC").replace(/\D/g, "");
   }
   function isTrackingFormat(no) {
     return new RegExp(C.TRACKING.pattern).test(no);
+  }
+  /** 日本郵便のチェックデジット: 先頭11桁を数として 7 で割った余りが、末尾1桁と同じか（12桁の数字だけ true になりうる） */
+  function isJapanPostCheckDigitValid(no) {
+    if (!/^\d{12}$/.test(no)) return false;
+    return Number(no.slice(0, 11)) % 7 === Number(no[11]);
+  }
+  /** 設定 TRACKING.checkDigit に従って確かめる → "ok" / "warn"（合わないが記録する） / "error"（記録しない） */
+  function checkTrackingDigit(no) {
+    const mode = C.TRACKING.checkDigit || "warn";
+    if (mode === "off" || isJapanPostCheckDigitValid(no)) return "ok";
+    return mode === "error" ? "error" : "warn";
   }
 
   /** 同じ寸法の商品を箱(内寸)に何個入れられるか。
@@ -276,5 +288,6 @@
   }
 
   window.Common = { ensureKey, changeKey, apiGet, apiPost, ApiError, jansOf, normalizeTracking, isTrackingFormat,
+                    isJapanPostCheckDigitValid, checkTrackingDigit,
                     estimatePackage, mailThicknessClass, escapeHtml, clearKey, isConfirmableWarning, isBlockingWarning };
 })();
