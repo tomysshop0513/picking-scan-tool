@@ -5,7 +5,7 @@
     python tools/check_version.py <前> <後>        # 2つのコミットを比べる
 
 確かめること:
-1. 照合ツール・出荷指示書のファイル（index.html / print.html / config.js / common.js / picklist.js）が前と変わっているのに、版の番号が前より大きくなっていない → NG
+1. 照合ツール・出荷指示書のファイル（index.html / print.html / config.js / common.js / picklist.js / bosscsv.js）が前と変わっているのに、版の番号が前より大きくなっていない → NG
 2. index.html の版の番号と、print.html の版の番号・config.js?v= / common.js?v= / config.js・common.js の中の番号がそろっていない → NG
 3. index.html・print.html が読み込む自分のファイル（.js / .css）に ?v=版の番号 が付いていない → NG
 NG のときは、python tools/bump_version.py を実行してコミットし直す。
@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 
-APP_FILES = ["index.html", "print.html", "config.js", "common.js", "picklist.js"]   # 照合ツール・出荷指示書が読むファイル（変わったら版を上げる）
+APP_FILES = ["index.html", "print.html", "config.js", "common.js", "picklist.js", "bosscsv.js"]   # 照合ツール・出荷指示書が読むファイル（変わったら版を上げる）
 PAGES = ["index.html", "print.html"]   # 版の番号(<meta name="app-version">)を持つページ
 META = re.compile(r'<meta name="app-version" content="([^"]+)">')
 MARK = re.compile(r'\["(config|common)\.js"\] = "([^"]+)";')

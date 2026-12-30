@@ -101,7 +101,8 @@
       if (o.warning) g.warnOrders.add(o.orderId);
       if (!m) g.unregistered = true;
       // 商品マスタと合わない（同期の後にマスタが変わった）。数は出荷指示書のまま数え、印だけつける
-      if (m && selfShipFilter && m.self === false) g.notSelf = true;
+      // BOSSの出荷CSVで倉庫が毛呂山と確かめた注文(o.boss)には付けない
+      if (m && selfShipFilter && m.self === false && !o.boss) g.notSelf = true;
       const comps = m && m.set ? parseSet(m.set) : null;
       if (comps && !comps.some(([s]) => s.toLowerCase() === m.sku.toLowerCase())) g.isSet = true;
     };

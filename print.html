@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <!-- 版の番号（公開のたびに python tools/bump_version.py で上げる。index.html と同じ番号。下の .js の ?v= も同じ番号にそろう） -->
-<meta name="app-version" content="2026-12-18.1">
+<meta name="app-version" content="2026-12-30.1">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>出荷指示書の印刷</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js"></script>
@@ -127,6 +127,11 @@
   .loaded{font-size:13px;color:#5a6b66;margin:-4px 0 10px;}
   .loaded b{color:var(--ink);}
   .loaded.stale{color:#8a5a00;font-weight:700;}
+  .boss{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:12px;font-size:13px;line-height:1.6;}
+  .boss button{border:none;border-radius:10px;padding:10px 14px;font-size:14px;font-weight:700;cursor:pointer;margin-right:6px;}
+  .boss .alert{color:var(--ng);font-weight:700;margin-top:6px;}
+  .boss ul{margin:2px 0 0;padding-left:20px;font-weight:400;}
+  .tag-boss{display:inline-block;background:#fff3d6;color:#6b4700;border-radius:6px;padding:1px 6px;font-size:12px;font-weight:700;}
   .ver{font-size:12px;color:#6b7c78;margin:2px 0 6px;}
   .ver.ng{color:var(--ng);background:var(--ng-bg);font-weight:bold;padding:6px 8px;border-radius:6px;font-size:14px;}
 </style>
@@ -139,6 +144,13 @@
     ただし警告が「伝票番号登録済み・要確認」だけの注文は、毛呂山分が未発送であることを確かめてからチェックすれば印刷できます（「すべて選択」には含めません）。
     「ピッキングリスト印刷」は、直前に「選択した注文を印刷」で印刷した出荷指示書の注文だけ（同じ注文・同じ商品）を、棚番号順の総量リストにして印刷します（A4縦）。</div>
   <div id="keyArea"></div>
+  <div class="boss">
+    <button class="btn-main" id="bossBtn">BOSSの出荷CSVを読み込む</button>
+    <button class="btn-sub" id="bossClearBtn" hidden>読み込みを取り消す</button>
+    <input type="file" id="bossFile" accept=".csv" multiple hidden>
+    <span id="bossState"></span>
+    <div id="bossNotes"></div>
+  </div>
   <div class="toolbar">
     <button class="btn-sub" id="reloadBtn">一覧を更新</button>
     <button class="btn-sub" id="allBtn">印刷できる注文をすべて選択</button>
@@ -160,9 +172,10 @@
 <div id="printArea"></div>
 <div id="pickArea"></div>
 
-<script src="config.js?v=2026-12-18.1"></script>
-<script src="common.js?v=2026-12-18.1"></script>
-<script src="picklist.js?v=2026-12-18.1"></script>
+<script src="config.js?v=2026-12-30.1"></script>
+<script src="common.js?v=2026-12-30.1"></script>
+<script src="picklist.js?v=2026-12-30.1"></script>
+<script src="bosscsv.js?v=2026-12-30.1"></script>
 <script>
 const { apiGet, apiPost, estimatePackage, mailThicknessClass, escapeHtml, isConfirmableWarning, isBlockingWarning } = window.Common;
 // 出荷指示書に載せる商品の行（出荷指示書・梱包資材・ピッキングリストで同じものを使う）
@@ -191,7 +204,9 @@ const FILE_VERSION_MISMATCH = ["config.js", "common.js"]
     + "梱包資材の判定が古い可能性があるため印刷できません。Ctrl+Shift+R で読み込み直してください";
 })();
 
-let allPending = [];   // 未処理の注文（注文日時の古い順）
+let allPending = [];   // 未処理の注文（注文日時の古い順）。BOSSの出荷CSVを読み込んでいれば、倉庫が毛呂山の注文だけ
+let listOrders = [];   // 本日出荷リストの全注文
+let boss = null;       // 読み込んだBOSSの出荷CSV { orders, other, names, old, master }
 let shown = [];        // 表示中の注文
 const confirmedIds = new Set();   // 「伝票番号登録済み・要確認」で、未発送の確認にOKした注文
 
@@ -211,15 +226,81 @@ async function load(keepIds) {
     msg.textContent = e.message;
     return false;
   }
-  allPending = orders.filter(o => o.status === "未処理");
+  listOrders = orders;
   loadedAt = new Date();
   syncedAt = orders.reduce((m, o) => (o.fetchedAt > m ? o.fetchedAt : m), "");
-  // 注文日時の古い順（注文日時が無いものは最後、同じなら注文番号順）
-  allPending.sort((a, b) => (a.orderedAt || "9999").localeCompare(b.orderedAt || "9999") || a.orderId.localeCompare(b.orderId));
+  applyBoss();
   render(keepIds);
   renderLoadedAt();
   return true;
 }
+
+/* ---- BOSSの出荷CSV: 倉庫が「毛呂山」の注文だけを印刷対象にする（中身は bosscsv.js。ファイルはこの画面の中だけで読み、送信・保存しない） ---- */
+// 一覧に無くBOSSから作った注文は、一覧の取得では印刷日時が返らないので、この端末に注文番号と日時だけ残す（再印刷に気づくため）
+const BOSS_PRINTED = "printPageBossPrinted";
+function readBossPrinted() {
+  try { return JSON.parse(localStorage.getItem(BOSS_PRINTED) || "{}") || {}; } catch (e) { return {}; }
+}
+function saveBossPrinted(ids, at) {
+  const limit = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const m = Object.fromEntries(Object.entries(readBossPrinted()).filter(([, t]) => t >= limit));
+  ids.forEach(id => { m[id] = at; });
+  try { localStorage.setItem(BOSS_PRINTED, JSON.stringify(m)); } catch (e) {}
+}
+
+function applyBoss() {
+  const notes = document.getElementById("bossNotes"), state = document.getElementById("bossState");
+  document.getElementById("bossClearBtn").hidden = !boss;
+  if (!boss) {
+    allPending = listOrders.filter(o => o.status === "未処理");
+    state.textContent = "未読み込み。読み込むと、倉庫が「毛呂山」の注文だけを印刷します（RFCの商品が混ざりません）。";
+    notes.innerHTML = "";
+  } else {
+    const r = window.BossCsv.merge(listOrders, boss, boss.master, readBossPrinted());
+    allPending = r.orders;
+    state.innerHTML = `<b>毛呂山 ${boss.orders.size}件</b>（${escapeHtml(boss.names.join("、"))}）`;
+    const block = (title, list, extra = () => "") => list.length
+      ? `<div class="alert">${title}（${list.length}件）<ul>${list.map(o => `<li>${escapeHtml(o.orderId)}　${
+          slipLines(o).map(it => `${escapeHtml(it.name)} ×${it.qty}`).join("、")}${escapeHtml(extra(o))}</li>`).join("")}</ul></div>` : "";
+    notes.innerHTML = (boss.old ? `<div class="alert">今日のCSVではない可能性があります。発送済みの注文が入っていないか確かめてください（最初は選択していません）</div>` : "")
+      + block("一覧に無かった注文です。BOSSの内容で印刷します（照合ツールでは読み取れません）", r.orders.filter(o => o.boss === "added" && !o.printedAt))
+      + block("一覧とBOSSで商品か数量が違います。BOSSの内容で表示しています。確認してから選択してください", r.orders.filter(o => o.boss === "differs"))
+      + block("BOSSの毛呂山分に無いため印刷しません。RFCから出荷か、出荷依頼の前です", r.notInBoss, o => o.warehouse ? `（倉庫: ${o.warehouse}）` : "")
+      + block("一覧では完了・対象外のため印刷しません", r.closed, o => `（${o.status}）`);
+  }
+  // 注文日時の古い順（注文日時が無いものは最後、同じなら注文番号順）
+  allPending.sort((a, b) => (a.orderedAt || "9999").localeCompare(b.orderedAt || "9999") || a.orderId.localeCompare(b.orderId));
+}
+
+document.getElementById("bossBtn").addEventListener("click", () => document.getElementById("bossFile").click());
+document.getElementById("bossClearBtn").addEventListener("click", () => { boss = null; applyBoss(); render(); });
+document.getElementById("bossFile").addEventListener("change", async e => {
+  const files = [...e.target.files];
+  if (!files.length) return;
+  const msg = document.getElementById("msg");
+  msg.textContent = "BOSSの出荷CSVを読み込んでいます…";
+  let next;
+  try {
+    // BOSSのCSVは Shift_JIS(CP932)
+    const texts = await Promise.all(files.map(async f => ({ name: f.name, text: new TextDecoder("shift_jis").decode(await f.arrayBuffer()) })));
+    next = window.BossCsv.read(texts);
+    if (!next.orders.size) throw new Error("倉庫が「毛呂山」の注文がありません");
+    next.master = (await apiGet("master")).items || [];   // 商品名・JAN・セット構成に使う
+    next.names = files.map(f => f.name);
+    const d = new Date(), p2 = n => String(n).padStart(2, "0");
+    const today = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    next.old = files.some(f => window.BossCsv.fileDate(f.name) !== today);
+  } catch (err) {
+    e.target.value = "";
+    msg.textContent = "";
+    alert(`BOSSの出荷CSVを読み込めませんでした。${boss ? "前に読み込んだ内容のままです。" : ""}\n\n${err.message}`);
+    return;
+  }
+  e.target.value = "";   // 同じファイルをもう一度選べるように
+  const prev = boss;
+  boss = next;
+  if (!(await load())) boss = prev;   // 一覧も最新にしてから突き合わせる。取得できなければ読み込まなかったことにする
+});
 
 /** 「一覧の読み込み 10/11 14:05:12（3分前）・本日出荷リストの同期 10/11 14:00」。5分を過ぎたら色を変える */
 function renderLoadedAt() {
@@ -237,6 +318,13 @@ function renderLoadedAt() {
 }
 setInterval(renderLoadedAt, 30000);
 
+/** 梱包資材(目安)。BOSSから作った注文は寸法が無いので、BOSSの配送方法を出す */
+function packageOf(o) {
+  if (o.boss !== "added" && o.boss !== "differs") return estimatePackage(slipLines(o));
+  const name = /宅配便/.test(o.bossMethod) ? "宅配便" : /メール便/.test(o.bossMethod) ? window.APP_CONFIG.MAIL_NAME : "要手動確認";
+  return { name, note: "BOSSの配送方法（寸法では判定していません）" };
+}
+
 function render(keepIds) {
   const showPrinted = document.getElementById("showPrinted").checked;
   shown = allPending.filter(o => showPrinted || !o.printedAt);
@@ -245,7 +333,7 @@ function render(keepIds) {
   const tbody = document.getElementById("rows");
   tbody.innerHTML = "";
   shown.forEach((o, i) => {
-    const pkg = estimatePackage(slipLines(o));
+    const pkg = packageOf(o);
     const tr = document.createElement("tr");
     tr.className = o.warning ? "warn" : (o.printedAt ? "printed" : "");
     // 未印刷で警告の無い注文は最初から選択済み（印刷済みは再印刷になるので選択しない）
@@ -255,7 +343,7 @@ function render(keepIds) {
     const confirmable = isConfirmableWarning(o.warning);
     // 読み直しで新たにこの警告が付いた注文は、確認していないので選択を外す
     const checked = !blocked && (keepIds ? keepIds.has(o.orderId) && (!confirmable || confirmedIds.has(o.orderId))
-                                         : !o.printedAt && !confirmable);
+                                         : !o.printedAt && !confirmable && o.boss !== "differs" && !(boss && boss.old));
     tr.innerHTML = `
       <td><input type="checkbox" data-i="${i}" ${blocked ? "disabled" : ""} ${confirmable ? "data-confirm" : ""} ${checked ? "checked" : ""}></td>
       <td>${escapeHtml(o.orderedAt)}</td>
@@ -265,7 +353,8 @@ function render(keepIds) {
       <td class="items">${slipLines(o).map(it => `${escapeHtml(it.name)} ×${it.qty}`).join("<br>")}</td>
       <td>${escapeHtml(pkg.name)}</td>
       <td>${escapeHtml(o.printedAt ? o.printedAt.slice(0, 16) : "未印刷")}</td>
-      <td>${escapeHtml(o.warning)}</td>`;
+      <td>${escapeHtml(o.warning)}${o.boss === "added" ? '<span class="tag-boss">BOSSから追加</span>'
+        : o.boss === "differs" ? '<span class="tag-boss">BOSSと違い</span>' : ""}</td>`;
     tbody.appendChild(tr);
   });
   updateCount();
@@ -316,7 +405,7 @@ function deviceName() {
 }
 
 function slipHtml(o, printedAt, no, total) {
-  const pkg = estimatePackage(slipLines(o));
+  const pkg = packageOf(o);
   return `
     <div class="slip">
       <div class="top">
@@ -332,7 +421,7 @@ function slipHtml(o, printedAt, no, total) {
         <tbody>${slipLines(o).map(it => `<tr><td>${escapeHtml(it.name)}</td><td class="qty">${it.qty}</td></tr>`).join("")}</tbody>
       </table>
       <div class="pkg">梱包資材(目安): <b>${escapeHtml(pkg.name)}</b> <span class="note">${escapeHtml(pkg.note || "")}</span></div>
-      <div class="foot"><span>出荷指示書（照合ツールのSTEP1で読み取る）</span><span>注文日時 ${escapeHtml(o.orderedAt || "-")}</span></div>
+      <div class="foot"><span>${o.boss === "added" ? "出荷指示書（BOSSから作成・照合ツール対象外）" : "出荷指示書（照合ツールのSTEP1で読み取る）"}</span><span>注文日時 ${escapeHtml(o.orderedAt || "-")}</span></div>
     </div>`;
 }
 
@@ -432,6 +521,7 @@ document.getElementById("printBtn").addEventListener("click", async () => {
     }
     list = selected();
   }
+  if (!boss && !confirm("BOSSの出荷CSVを読み込んでいません。\nRFCから出荷する商品が混ざったり、毛呂山分が漏れたりすることがあります。\nこのまま印刷しますか？")) return;
   const reprint = list.filter(o => o.printedAt);
   if (reprint.length && !confirm(`再印刷です。\n選択した ${list.length}件のうち ${reprint.length}件は印刷済みです`
       + `（${reprint.map(o => o.orderId).slice(0, 3).join("、")}${reprint.length > 3 ? " ほか" : ""}）。\n印刷しますか？`)) return;
@@ -452,6 +542,9 @@ document.getElementById("printBtn").addEventListener("click", async () => {
   // ピッキングリストは、この回に印刷した注文（印刷に使った注文データそのもの）で作る
   setLastRound({ printedAt, orders: list });
   msg.textContent = "印刷日時を記録しています…";
+  const added = list.filter(o => o.boss === "added").map(o => o.orderId);
+  const pd = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  if (added.length) saveBossPrinted(added, pd);
   let r;
   try {
     // 「印刷記録」シートに注文IDで追記する（本日出荷リストには書かない）
@@ -493,7 +586,7 @@ function packageSummary(orders) {
   const mail = { "1cm": 0, "2cm": 0, "3cm": 0, "厚み不明": 0 }, other = new Map();
   let mailTotal = 0;
   orders.filter(o => slipLines(o).length).forEach(o => {
-    const pkg = estimatePackage(slipLines(o));
+    const pkg = packageOf(o);
     if (pkg.name === window.APP_CONFIG.MAIL_NAME) { mail[mailThicknessClass(pkg)]++; mailTotal++; }
     else other.set(pkg.name, (other.get(pkg.name) || 0) + 1);
   });
